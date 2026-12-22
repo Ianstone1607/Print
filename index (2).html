@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pocket print</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#0d7f86,#07383c);--card:light-dark(#fff,#122326);--ink:light-dark(#10292b,#e6f3f3);--line:light-dark(#b9cfd0,#35585b);--go:#ffd23f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:16px}
+header{display:flex;justify-content:space-between;align-items:center;color:#fff;margin-bottom:12px}
+h1{font-size:26px;margin:0}
+section{background:var(--card);border-radius:16px;padding:14px;margin-bottom:14px}
+button,select,textarea,input{font:inherit;color:inherit}
+button,select{min-height:46px;border-radius:10px;border:1px solid var(--line);background:transparent;padding:0 12px}
+button[aria-pressed=true]{background:var(--bg);color:#fff;border-color:var(--bg)}
+textarea{width:100%;min-height:120px;border:1px solid var(--line);border-radius:10px;padding:10px;background:transparent}
+.row{display:flex;gap:8px;margin-top:10px}.row>*{flex:1}
+label{font-size:14px}label select{display:block;width:100%;font-size:16px}
+#paper{background:#fff;max-height:46vh;overflow:auto;border-radius:4px;border:1px solid var(--line)}
+canvas{display:block;width:100%;image-rendering:pixelated}
+#print{width:100%;min-height:56px;background:var(--go);color:#1c1a00;border:0;font-weight:700;font-size:19px;margin-top:12px}
+#print:disabled{opacity:.5}
+#status{margin:10px 0 0;font-size:15px;overflow-wrap:anywhere}
+header button{border-color:#fff8;color:#fff}
+[hidden]{display:none!important}
+</style></head><body><main>
+<header><h1>Pocket print</h1><button id="connect">Connect</button></header>
+<section>
+ <div class="row" style="margin:0 0 10px"><button id="tabText" aria-pressed="true">Text</button><button id="tabImg" aria-pressed="false">Picture</button></div>
+ <div id="textBox">
+  <textarea id="text" aria-label="Text to print" placeholder="Type or paste something"></textarea>
+  <div class="row"><label>Size<select id="size"><option value="22">Small</option><option value="30" selected>Medium</option><option value="44">Large</option><option value="72">Huge</option></select></label>
+  <label>Align<select id="align"><option>left</option><option>center</option><option>right</option></select></label>
+  <label>Weight<select id="weight"><option value="500">Normal</option><option value="800">Bold</option></select></label></div>
+ </div>
+ <div id="imgBox" hidden>
+  <input id="file" type="file" accept="image/*" aria-label="Choose a picture" style="width:100%">
+  <div class="row"><label>Style<select id="style"><option value="photo">Photo</option><option value="line">Text or line art</option></select></label>
+  <label>Brightness<select id="bright"><option value="-35">Darker</option><option value="0" selected>Normal</option><option value="35">Lighter</option></select></label>
+  <button id="rotate" style="align-self:end">Rotate</button></div>
+ </div>
+</section>
+<section>
+ <div id="paper"><canvas id="cv" width="384" height="60"></canvas></div>
+ <div class="row"><label>Print darkness<select id="density"><option value="12">Light</option><option value="15" selected>Normal</option><option value="18">Dark</option></select></label>
+ <label>Bluetooth type<select id="mode"><option value="spp">Standard</option><option value="ble">Low energy</option></select></label></div>
+ <button id="print">Print</button>
+ <p id="status" role="status">Pair the printer in your phone's Bluetooth settings, then tap Connect.</p>
+</section>
+</main><script>
+{
+const $=i=>document.getElementById(i), W=384, MAXH=8000, cv=$('cv'), sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let tab='text', img=null, turn=0, link=null, busy=false;
+const say=t=>$('status').textContent=t;
+const SAVED=['text','size','align','weight','density','mode','style','bright'];
+try{const s=JSON.parse(localStorage.pocketprint||'{}');SAVED.forEach(k=>{if(k in s)$(k).value=s[k]})}catch{}
+const save=()=>{try{localStorage.pocketprint=JSON.stringify(Object.fromEntries(SAVED.map(k=>[k,$(k).value])))}catch{}};
+
+// ---------- drawing (always 384 dots wide, black and white) ----------
+function wrap(c,text){
+  const out=[];
+  for(const para of text.split('\n')){
+    let line='';
+    for(let word of para.split(/(\s+)/)){
+      if(c.measureText(line+word).width<=W){line+=word;continue}
+      if(line.trim()){out.push(line.trimEnd());line='';word=word.trimStart()}
+      for(const ch of word){if(line&&c.measureText(line+ch).width>W){out.push(line);line=''}line+=ch}
+    }
+    out.push(line);
+  }
+  return out;
+}
+function draw(){
+  const c=cv.getContext('2d',{willReadFrequently:true});
+  if(tab==='text'){
+    const s=+$('size').value, font=`${$('weight').value} ${s}px system-ui,sans-serif`, lh=Math.round(s*1.3);
+    c.font=font; const lines=wrap(c,$('text').value);
+    cv.height=Math.min(MAXH,Math.max(1,lines.length)*lh+8);
+    c.fillStyle='#fff';c.fillRect(0,0,W,cv.height);c.fillStyle='#000';c.font=font;c.textBaseline='middle';
+    const a=$('align').value;c.textAlign=a;const x=a==='left'?0:a==='center'?W/2:W;
+    lines.forEach((l,i)=>c.fillText(l,x,4+lh*(i+.5)));
+    mono(c,false,0);
+  }else if(img){
+    const side=turn%2, iw=side?img.height:img.width, ih=side?img.width:img.height;
+    const h=Math.max(1,Math.min(MAXH,Math.round(ih*W/iw)));
+    cv.height=h;c.fillStyle='#fff';c.fillRect(0,0,W,h);
+    c.save();c.translate(W/2,h/2);c.rotate(turn*Math.PI/2);
+    const dw=side?h:W, dh=side?W:h;c.drawImage(img,-dw/2,-dh/2,dw,dh);c.restore();
+    mono(c,$('style').value==='photo',+$('bright').value);
+  }else{cv.height=60;c.fillStyle='#fff';c.fillRect(0,0,W,60)}
+}
+function mono(c,dither,add){
+  const h=cv.height,d=c.getImageData(0,0,W,h),p=d.data,g=new Float32Array(W*h);
+  for(let i=0;i<g.length;i++)g[i]=.299*p[i*4]+.587*p[i*4+1]+.114*p[i*4+2]+add;
+  for(let y=0,i=0;y<h;y++)for(let x=0;x<W;x++,i++){
+    const v=g[i]<128?0:255;
+    if(dither){const e=(g[i]-v)/16;
+      if(x+1<W)g[i+1]+=e*7;
+      if(y+1<h){if(x)g[i+W-1]+=e*3;g[i+W]+=e*5;if(x+1<W)g[i+W+1]+=e}}
+    p[i*4]=p[i*4+1]=p[i*4+2]=v;p[i*4+3]=255;
+  }
+  c.putImageData(d,0,0);
+}
+
+// ---------- printer commands (CTP500: ESC @, density, GS v 0 raster, feed) ----------
+function job(){
+  const h=cv.height,p=cv.getContext('2d').getImageData(0,0,W,h).data,b=W/8;
+  const head=[0x1b,0x40,0x1d,0x49,0xf0,+$('density').value,0x1d,0x76,0x30,0,b&255,b>>8,h&255,h>>8];
+  const out=new Uint8Array(head.length+b*h+4);
+  out.set(head);
+  for(let i=0;i<W*h;i++)if(p[i*4]<128)out[head.length+(i>>3)]|=128>>(i&7);
+  out.fill(0x0a,out.length-4);
+  return out;
+}
+
+// ---------- Bluetooth ----------
+const u=s=>`0000${s}-0000-1000-8000-00805f9b34fb`;
+const BLE=[u('18f0'),u('ff00'),u('ae30'),u('ae00'),u('ae3a'),u('ae80'),u('ab00'),u('ffe6'),u('ffe0'),u('fff0'),
+ '0000ff00-c243-40b9-ac41-a10ba3ad5d1a','49535343-fe7d-4ae5-8fa9-9fafd205e455','e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+const WRITE=[u('2af1'),u('ff02'),u('ae01'),u('ae3b'),u('ae81'),u('ab01'),u('ffe1'),'0000ff02-c243-40b9-ac41-a10ba3ad5d1a','49535343-8841-43f4-a8d4-ecbe34729bb3'];
+function dropped(){link=null;$('connect').textContent='Connect'}
+async function connectSpp(pick){
+  if(!navigator.serial)throw Error('This browser can\'t reach standard Bluetooth printers. Update Chrome, open this page over https in Chrome itself, or try Low energy.');
+  const known=await navigator.serial.getPorts();
+  const port=!pick&&known[0]||await navigator.serial.requestPort();
+  if(!port.writable)await port.open({baudRate:115200});
+  const w=port.writable.getWriter();
+  return{size:180,wait:10,write:b=>w.write(b),close:async()=>{try{w.releaseLock();await port.close()}catch{}}};
+}
+async function connectBle(){
+  if(!navigator.bluetooth)throw Error('This browser has no Web Bluetooth. Open this page over https in Chrome.');
+  const dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:BLE});
+  const gatt=await dev.gatt.connect(), chars=[];
+  for(const s of await gatt.getPrimaryServices().catch(()=>[]))
+    for(const ch of await s.getCharacteristics().catch(()=>[]))
+      if(ch.properties.write||ch.properties.writeWithoutResponse)chars.push(ch);
+  const rank=c=>{const i=WRITE.indexOf(c.uuid);return i<0?99:i};
+  const ch=chars.sort((a,b)=>rank(a)-rank(b))[0];
+  if(!ch){gatt.disconnect();throw Error('Connected, but found no print channel on that device. Use Standard instead.')}
+  dev.addEventListener('gattserverdisconnected',dropped);
+  return{size:180,wait:70,write:b=>ch.properties.writeWithoutResponse?ch.writeValueWithoutResponse(b):ch.writeValueWithResponse(b),close:async()=>gatt.disconnect()};
+}
+async function connect(pick){
+  if(link){await link.close();dropped()}
+  say('Connecting…');
+  link=await($('mode').value==='spp'?connectSpp(pick):connectBle());
+  $('connect').textContent='Change printer';say('Connected. Ready to print.');
+}
+const fail=e=>say(e.name==='NotFoundError'?'No printer chosen. If the list was empty, pair the printer in Bluetooth settings first.':`${e.message} (${e.name})`);
+$('connect').onclick=()=>connect(true).catch(e=>{dropped();fail(e)});
+$('print').onclick=async()=>{
+  if(busy)return;
+  if(tab==='text'?!$('text').value.trim():!img)return say(tab==='text'?'Type something first.':'Choose a picture first.');
+  busy=$('print').disabled=true;
+  try{
+    if(!link)await connect(false);
+    draw();const data=job();
+    for(let i=0;i<data.length;i+=link.size){
+      await link.write(data.slice(i,i+link.size));await sleep(link.wait);
+      if(!link)throw Error('The printer disconnected.');
+      if(i%3600===0)say(`Sending ${Math.round(i/data.length*100)}%`);
+    }
+    say('Sent to the printer.');
+  }catch(e){if(link){await link.close().catch(()=>{});dropped()}fail(e)}
+  busy=$('print').disabled=false;
+};
+
+// ---------- controls ----------
+function show(t){tab=t;$('textBox').hidden=t!=='text';$('imgBox').hidden=t==='text';
+  $('tabText').setAttribute('aria-pressed',t==='text');$('tabImg').setAttribute('aria-pressed',t!=='text');draw()}
+$('tabText').onclick=()=>show('text');$('tabImg').onclick=()=>show('img');
+$('rotate').onclick=()=>{turn=(turn+1)%4;draw()};
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+  try{img=await createImageBitmap(f);turn=0;draw();say('Picture ready.')}catch{say('Chrome couldn\'t open that picture. Try a screenshot of it.')}};
+SAVED.forEach(k=>$(k).addEventListener('input',()=>{save();draw()}));
+$('mode').addEventListener('change',async()=>{if(link){await link.close();dropped();say('Tap Connect to use the new type.')}});
+draw();
+}
+</script></body></html>
